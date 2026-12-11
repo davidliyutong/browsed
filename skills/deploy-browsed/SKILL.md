@@ -31,13 +31,13 @@ Present the options, recommend one with a reason, and let the user choose. Items
 
 1. **Host: dedicated or shared.**
    - `docker.sock` gives the console root-equivalent control of the host.
-   - browsed manages and reconciles every `browsed.managed=true` container on the host, and the `browsed-browser-<id>` / `browsed-profile-<id>` names are host-global.
-   - So a second install, or a trial stack, on the same host will interfere with the first.
+   - `browsed-browser-<id>`, `browsed-profile-<id>` and the default `browsed-browser-egress` network are host-global, and startup reconciliation scans all `browsed.managed=true` containers (logging other installs' browsers as orphans).
+   - Prefer one install per host; a second stack (such as a trial) needs its own Compose project name and `DOCKER_BROWSER_NETWORK`.
 2. **⚠ Access path.** This determines `PUBLIC_URL`.
    - **A. HTTPS through a TLS-terminating reverse proxy that is a NetBird peer**, for example NetBird Reverse Proxy.
      - Gives a secure context, so the browser's native clipboard API works.
      - The proxy needs WebSocket support and long idle timeouts.
-     - Set `TRUSTED_PROXY_CIDRS` to the proxy's NetBird CIDR so `sessions.peer_ip` records the leftmost valid `X-Forwarded-For` client IP (otherwise it records the proxy's mesh IP).
+     - Set `TRUSTED_PROXY_CIDRS` to the proxy's NetBird IP/CIDR if you want real client IPs in sessions, or omit it.
    - **B. Plain HTTP to the peer's NetBird FQDN or IP**, still encrypted by WireGuard.
      - Simplest option.
      - No native clipboard API; the built-in manual clipboard box still works.
@@ -48,7 +48,7 @@ Present the options, recommend one with a reason, and let the user choose. Items
    - The peer name (`NB_HOSTNAME`).
    - The group and access policy that let users reach the peer on TCP 80.
 4. **Image source and tag.**
-   - Published tags: `vX.Y.Z` and `X.Y.Z` are fixed; `X.Y`, `latest`, `edge` and `sha-*` move. Moving tags make browser upgrades manual (see Facts).
+   - Published tags: `vX.Y.Z`, `X.Y.Z` and `sha-*` are fixed; `X.Y`, `latest` and `edge` move. Moving tags make browser upgrades manual (see Facts).
    - Local build (`make bake` / `docker-bake.hcl`): builds for the host architecture only, needs buildx, and requires checking out the matching tag first.
 5. **Where the files live.**
    - A full checkout at the chosen tag allows local builds and diffs on upgrade.
@@ -64,10 +64,10 @@ Present the options, recommend one with a reason, and let the user choose. Items
    - Also agree whether the user types the key themselves (which keeps it out of your transcript) and whether to remove it once the peer has registered.
 8. **⚠ `APP_SECRET`.**
    - Auto-generated: stored in the console volume, so backing up that volume backs it up too.
-   - Externally managed: must never change afterwards. It signs sessions and encrypts the OIDC client secret and each browser's VNC secrets.
+   - Externally managed: must never change afterwards. It encrypts TOTP secrets, the OIDC client secret and each browser's VNC secrets (and signs OIDC state cookies).
 9. **Chromium sandbox.**
    - Default: `--no-sandbox`, relying on the container's hardening.
-   - Alternative: a seccomp profile through `CHROMIUM_SECCOMP_PROFILE`. None ships with the repo.
+   - Alternative: bind-mount a seccomp JSON into `console` and set `CHROMIUM_SECCOMP_PROFILE` to its container path. None ships with the repo.
 10. **Capacity.**
     - Per-browser defaults are 2 GiB RAM, 2 CPU, 1 GiB `/dev/shm` and a 2 GiB transfer quota, adjustable in Admin → Settings.
     - `MAX_UPLOAD_MB` caps the size of a single upload.
@@ -82,7 +82,6 @@ Present the options, recommend one with a reason, and let the user choose. Items
 
 - **The console never pulls images.** The default browser image, and any per-browser image, must already exist on the host daemon, or browser create/start fails with `No such image`.
 - **`PUBLIC_URL` must equal the address-bar origin.** It sets the session cookie's `Secure` flag and the OIDC redirect URI. An `https` `PUBLIC_URL` opened over `http` makes login silently bounce back. There is no Origin check beyond that.
-- **`TRUSTED_PROXY_CIDRS` controls forwarded client IPs.** When the upstream reverse proxy's NetBird IP matches a CIDR here, `nb-ingress` validates and forwards `X-Forwarded-For` / `X-Forwarded-Proto` / `X-Forwarded-Host` and the console records the leftmost valid client IP in `sessions.peer_ip`; otherwise it strips spoofed `X-Forwarded-*` headers and records the direct peer's mesh IP (`X-NetBird-Peer-IP`).
 - **Docker must be rootful.** Compose bind-mounts `/var/run/docker.sock`, and `DOCKER_GID` must be that socket's gid.
 - **nb-ingress startup and identity.**
   - It starts only after the console is healthy.
@@ -98,7 +97,6 @@ Present the options, recommend one with a reason, and let the user choose. Items
   - Their restart policy is `no`, so after a host reboot they stay stopped until started from the console.
 - **Browser upgrades are per browser.** Each browser stores its own image, and its container is recreated only when its spec (image string, resources, …) changes. Re-pulling a moving tag therefore updates nothing: change each browser's image in Admin → Browsers and restart it. The profile is kept.
 - **The admin-saved default image wins.** Saving any browser default in Admin → Settings also stores the current default image in the database. From then on, `DEFAULT_BROWSER_IMAGE` in `.env` is ignored.
-- **`CHROMIUM_SECCOMP_PROFILE` is a path inside the console container**, so bind-mount the host seccomp JSON into `console` (via `deploy/docker-compose.yml` or an override) and set the container path. An unreadable or invalid JSON profile—or an unreachable Docker socket in UDS mode—fails closed on startup (`fatal startup error: ...`) instead of reporting healthy.
 - **Host path discovery.** The console finds the host paths of its socket and transfer volumes by inspecting its own container through `$HOSTNAME`. Don't set `hostname:` on the console. If discovery fails, use `DOCKER_SOCKETS_HOST_DIR` and `DOCKER_TRANSFERS_HOST_DIR`.
 - **The browser network must have `enable_icc=false`.** The console creates it that way, but only warns if a pre-existing network lacks the option.
 - **What backups hold.**
@@ -107,7 +105,6 @@ Present the options, recommend one with a reason, and let the user choose. Items
   - Profile volumes: live login cookies.
   - Treat backups as secrets. Restored files must be owned by uid 1000.
 - **Rollback.** A newer console may migrate the database in ways an older one can't read. Keep a console-volume backup from before each upgrade.
-- **`make up-local-test` / `make down-local-test`** isolate themselves with `--env-file /dev/null`, `-p browsed-local-test`, and `DOCKER_BROWSER_NETWORK=browsed-local-test-browser-egress`, so `down-local-test` (`down -v`) leaves a production `deploy` stack's volumes and networks alone. The same-host `browsed.managed=true` caveat from decision 1 still applies to browser containers.
 
 ## Verify
 
@@ -129,22 +126,19 @@ Present the options, recommend one with a reason, and let the user choose. Items
 | `NB_SETUP_KEY_FILE or NB_SETUP_KEY is required (no usable persisted NetBird identity …)` | No key and no stored identity: a fresh or lost `browsed-netbird` volume. |
 | `read NB_SETUP_KEY_FILE …` | The secret is not mounted, or uid 1000 cannot read it. |
 | `start netbird overlay: …` | Management unreachable, wrong `NB_MANAGEMENT_URL`, or the key is expired, used up, revoked or ephemeral. |
-| `fatal startup error:` with `docker socket error … EACCES` | Wrong `DOCKER_GID` (console fails closed in UDS mode). |
-| `fatal startup error: RuntimeConfigError:` naming `CHROMIUM_SECCOMP_PROFILE` | Unreadable or invalid JSON at the container path (mount the host file into `console`). |
+| `fatal startup error: ApiError: docker socket error (…): connect EACCES /var/run/docker.sock` | Wrong `DOCKER_GID` (console exits instead of starting). |
+| `fatal startup error: RuntimeConfigError: … CHROMIUM_SECCOMP_PROFILE …` | Unreadable, unmounted or invalid JSON at the container path. |
 | `No such image` | The browser image is not on the host. |
 | `timed out waiting for VNC socket` / `terminated before VNC socket became ready` | Check `docker logs browsed-browser-<id>` for `FATAL` lines. Otherwise host path discovery failed: see `DOCKER_*_HOST_DIR`. |
 | `network '…' exists without enable_icc="false"` | A pre-existing network. Stop the browsers, remove the network and restart the console. |
 | Login bounces back to the login page | `PUBLIC_URL` ≠ the origin in the address bar. |
-| OIDC or browsers broken after editing `.env` | `APP_SECRET` changed. |
+| TOTP, OIDC or browsers broken after editing `.env` | `APP_SECRET` changed. |
 
 ## Loopback trial (no NetBird)
 
 `deploy/docker-compose.local-test.yml` disables `nb-ingress` and adds a proxy on `127.0.0.1:${LOCAL_TEST_PORT:-18080}`. Unless you supply `APP_SECRET` and `BOOTSTRAP_SECRET`, it falls back to fixed test values, so use it for evaluation only.
 
-Run it with:
-
-- its own project name and its own `DOCKER_BROWSER_NETWORK`
-- `PUBLIC_URL=http://127.0.0.1:<port>`
+Use `make up-local-test` / `make down-local-test`, or run `docker compose` manually with `--env-file /dev/null`, its own project name, its own `DOCKER_BROWSER_NETWORK` and `PUBLIC_URL=http://127.0.0.1:<port>`.
 
 On a remote host, reach it through an SSH tunnel. The same-host caveats from decision 1 apply.
 
