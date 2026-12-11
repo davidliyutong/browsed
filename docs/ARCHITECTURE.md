@@ -92,7 +92,7 @@ These properties are treated as hard invariants and verified by automated harden
 | **NetBird credential isolation** | Only `nb-ingress` receives `NB_SETUP_KEY` (or `NB_SETUP_KEY_FILE`) and mounts `/var/lib/netbird`. Neither `console` nor browser containers can read NetBird keys or state. |
 | **Browser-to-browser isolation** | All browsers attach to `browser-egress` with `com.docker.network.bridge.enable_icc: "false"`, have zero network listeners, and mount only their own `<id>` socket/transfer directories and `browsed-profile-<id>` volume. |
 | **Browser-to-console isolation** | Browsers are not on `console-egress` or `ingress-egress`, and `console` has no TCP listening socket. |
-| **Fail-closed startup & auth** | `nb-ingress` refuses to serve if NetBird registration fails; `console` denies unknown sessions and returns `404` for browsers a user is not authorized to access; RFB proxy drops unpermitted client-to-server frames and closes on unknown opcodes. |
+| **Fail-closed startup & auth** | `nb-ingress` refuses to serve if NetBird registration fails; `console` fails closed on startup if Docker runtime initialization or `CHROMIUM_SECCOMP_PROFILE` validation fails, denies unknown sessions, and returns `404` for browsers a user is not authorized to access; RFB proxy drops unpermitted client-to-server frames and closes on unknown opcodes. |
 | **Label-scoped Docker operations** | `DockerRuntime` attaches `browsed.managed=true` and `browsed.browser_id=<id>` to every container and volume it creates, and refuses to inspect/start/stop/remove any unmanaged resource. |
 
 ---
@@ -111,7 +111,7 @@ A small static Go binary (`CGO_ENABLED=0`) built on `github.com/netbirdio/netbir
   - `NB_HOSTNAME` (peer name visible in NetBird dashboard, default `browsed-console`).
   - `INGRESS_LISTEN_ADDR` (default `:80` inside the NetBird overlay).
   - `UPSTREAM_URL` (default `unix:///run/console/http.sock`; also accepts `http://host:port` for future Kubernetes sidecar deployment).
-  - `TRUSTED_PROXY_CIDRS` (optional; if traffic arrives via NetBird Reverse Proxy, preserves upstream `X-Forwarded-For` / `X-Forwarded-Proto` and always sets `X-NetBird-Peer-IP` from the WireGuard peer address).
+  - `TRUSTED_PROXY_CIDRS` (optional comma-separated CIDRs; when the WireGuard peer IP matches a trusted upstream reverse proxy such as NetBird Reverse Proxy, `nb-ingress` validates and forwards `X-Forwarded-For` / `X-Forwarded-Proto` / `X-Forwarded-Host` while always setting `X-NetBird-Peer-IP` unconditionally, and `console` records the leftmost valid forwarded client IP in `sessions.peer_ip`, falling back to `X-NetBird-Peer-IP` for direct NetBird peers; spoofed `X-Forwarded-*` headers from untrusted peers are stripped by `nb-ingress`).
 - **Proxy behavior**:
   - Uses Go's `httputil.ReverseProxy` with `FlushInterval: -1` and native WebSocket upgrade support over Unix domain socket (`http.Transport.DialContext` dialing `unix`) so RFB and control WebSockets stream with minimal latency.
   - Graceful shutdown on `SIGTERM`/`SIGINT` drains listeners and closes the embedded NetBird client cleanly.
@@ -187,7 +187,7 @@ Follows `idekube-container`'s `docker-bake.hcl` + layered image pattern for mult
   - Renders `/etc/chromium/policies/managed/browsed.json` from runtime config (e.g., `DownloadDirectory: "/data/files/downloads"`, optional startup URLs, language, policy toggles).
 - Chromium launch profile:
   - Runs with `--user-data-dir=/data/profile`, `--start-maximized`, `--no-first-run`, `--no-default-browser-check`, `--disable-background-networking`, `--disable-component-update`.
-  - **Sandbox strategy**: Phase 1 defaults to `--no-sandbox` (security relies on the outer container boundary: non-root user, `cap_drop: [ALL]`, `no-new-privileges`, `enable_icc=false`, memory/CPU/PID caps, dedicated volumes). A per-instance or global `chromium_seccomp_profile` option allows supplying a custom seccomp profile so Chromium can run with its internal user-namespace sandbox enabled without `--no-sandbox`.
+  - **Sandbox strategy**: Phase 1 defaults to `--no-sandbox` (security relies on the outer container boundary: non-root user, `cap_drop: [ALL]`, `no-new-privileges`, `enable_icc=false`, memory/CPU/PID caps, dedicated volumes). Setting `CHROMIUM_SECCOMP_PROFILE` to the path of a custom seccomp JSON profile **bind-mounted inside the `console` container** (e.g. `/etc/browsed/seccomp-chrome.json`, not a raw host path) passes that profile to Docker so Chromium runs with its internal user-namespace sandbox enabled without `--no-sandbox`. If the configured file is unreadable or invalid JSON, `console` fails closed on startup.
   - Supervised by `supervisord` with `autorestart=true`: if a user closes the last tab/window, Chromium restarts automatically on the same persistent profile.
 
 ---
@@ -314,7 +314,7 @@ Uses `blift`'s append-only migration runner on `node:sqlite` (WAL mode, no ORM, 
 
 - **`settings(key, value, updated_at)`**: JSON settings — `site_name`, `oidc` (`enabled`, `issuer`, `client_id`, `client_secret` AES-GCM encrypted, `scopes`, `admin_group`, `button_label`, `auto_register`), `defaults` (default browser image, resolution, memory/CPU/shm limits, transfer quota).
 - **`users(id, username, email, display_name, password_hash, oidc_sub, role, status, totp_secret, totp_enabled, created_at, last_login_at)`**: global role `admin` | `user`, status `active` | `disabled`.
-- **`sessions(id, user_id, name, peer_ip, mfa_pending, mfa_failures, created_at, expires_at, last_used_at)`**: `id` is SHA-256 of the opaque session token; `peer_ip` records the NetBird peer IP from `nb-ingress`.
+- **`sessions(id, user_id, name, peer_ip, mfa_pending, mfa_failures, created_at, expires_at, last_used_at)`**: `id` is SHA-256 of the opaque session token; `peer_ip` records the leftmost valid forwarded client IP from `X-Forwarded-For` when requests arrive via a proxy matching `TRUSTED_PROXY_CIDRS`, falling back to `X-NetBird-Peer-IP` for direct NetBird peers (spoofed headers from untrusted peers are stripped by `nb-ingress`).
 - **`browsers(id, name, description, kind, image, status, runtime_type, runtime_ref, transport_uri, stream_protocol, collab_mode, files_enabled, config_json, vnc_secrets_enc, volume_name, last_error, created_by, created_at, updated_at)`**:
   - `status`: `creating` | `running` | `stopped` | `error` | `deleting`.
   - `vnc_secrets_enc`: AES-GCM encrypted `{ interact, viewOnly }` internal VNC credentials.

@@ -13,6 +13,14 @@ the web UI (`console/web/`), and automated tests (`tests/`) in [`github.com/davi
   - Cookie `browsed_session=<token>` (`HttpOnly; SameSite=Lax; Path=/`; `Secure` when `PUBLIC_URL`
     is `https:`).
   - Only the SHA-256 hash of `<token>` is stored in SQLite.
+- Client IP & trusted proxy forwarding:
+  - When `nb-ingress` receives traffic from a NetBird peer matching `TRUSTED_PROXY_CIDRS` (e.g.
+    NetBird Reverse Proxy), it validates and forwards `X-Forwarded-For`, `X-Forwarded-Proto`, and
+    `X-Forwarded-Host` while always setting `X-NetBird-Peer-IP` from the WireGuard peer address.
+    Spoofed `X-Forwarded-*` headers from untrusted peers are stripped by `nb-ingress`.
+  - Behind `nb-ingress` over UDS, `console` records the leftmost valid forwarded client IP from
+    `X-Forwarded-For` in `sessions.peer_ip`, falling back to `X-NetBird-Peer-IP` for direct NetBird
+    peers.
 - Timestamps are **unix milliseconds** (integers). Sizes are **bytes** (integers).
 - IDs are opaque strings (16 lowercase base32 chars).
 - Errors always use a non-2xx HTTP status and this JSON body:
@@ -135,7 +143,7 @@ type TransferFile = {
 type Session = {
   id: string;                // opaque session id (never the raw cookie token)
   name: string | null;       // e.g. "Chrome on macOS"
-  peer_ip: string | null;    // NetBird peer IP reported by nb-ingress
+  peer_ip: string | null;    // leftmost valid X-Forwarded-For client IP (when TRUSTED_PROXY_CIDRS matches), else X-NetBird-Peer-IP
   created_at: number;
   last_used_at: number;
   expires_at: number;

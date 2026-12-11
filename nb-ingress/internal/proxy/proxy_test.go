@@ -502,22 +502,22 @@ func TestForwardingHeadersAndTrustedProxyCIDRs(t *testing.T) {
 	}
 
 	cases := []struct {
-		name             string
-		trustedCIDRs     []netip.Prefix
-		peerRemoteAddr   string
-		inHost           string
-		inHeaders        map[string]string
-		wantPeerIP       string
-		wantXFF          string
-		wantXFP          string
-		wantXFH          string
-		wantNoForwarded  bool
+		name            string
+		trustedCIDRs    []netip.Prefix
+		peerRemoteAddr  string
+		inHost          string
+		inHeaders       map[string]string
+		wantPeerIP      string
+		wantXFF         string
+		wantXFP         string
+		wantXFH         string
+		wantNoForwarded bool
 	}{
 		{
-			name:            "untrusted peer with no trusted CIDRs strips spoofed forwarding and peer IP headers",
-			trustedCIDRs:    nil,
-			peerRemoteAddr:  "100.64.0.42:55555",
-			inHost:          "browsed.example.com",
+			name:           "untrusted peer with no trusted CIDRs strips spoofed forwarding and peer IP headers",
+			trustedCIDRs:   nil,
+			peerRemoteAddr: "100.64.0.42:55555",
+			inHost:         "browsed.example.com",
 			inHeaders: map[string]string{
 				HeaderNetBirdPeerIP: "100.64.0.99",
 				"X-Forwarded-For":   "203.0.113.9",
@@ -532,10 +532,10 @@ func TestForwardingHeadersAndTrustedProxyCIDRs(t *testing.T) {
 			wantNoForwarded: true,
 		},
 		{
-			name:            "untrusted peer outside TRUSTED_PROXY_CIDRS strips spoofed headers",
-			trustedCIDRs:    []netip.Prefix{netip.MustParsePrefix("100.64.0.0/24")},
-			peerRemoteAddr:  "100.64.1.50:44444",
-			inHost:          "browsed.example.com",
+			name:           "untrusted peer outside TRUSTED_PROXY_CIDRS strips spoofed headers",
+			trustedCIDRs:   []netip.Prefix{netip.MustParsePrefix("100.64.0.0/24")},
+			peerRemoteAddr: "100.64.1.50:44444",
+			inHost:         "browsed.example.com",
 			inHeaders: map[string]string{
 				HeaderNetBirdPeerIP: "100.64.0.1",
 				"X-Forwarded-For":   "198.51.100.7",
@@ -549,10 +549,10 @@ func TestForwardingHeadersAndTrustedProxyCIDRs(t *testing.T) {
 			wantNoForwarded: true,
 		},
 		{
-			name:            "trusted proxy preserves upstream XFF/XFP/XFH and still enforces real X-NetBird-Peer-IP",
-			trustedCIDRs:    []netip.Prefix{netip.MustParsePrefix("100.64.0.0/24")},
-			peerRemoteAddr:  "100.64.0.5:44321",
-			inHost:          "internal-host",
+			name:           "trusted proxy preserves upstream XFF/XFP/XFH and still enforces real X-NetBird-Peer-IP",
+			trustedCIDRs:   []netip.Prefix{netip.MustParsePrefix("100.64.0.0/24")},
+			peerRemoteAddr: "100.64.0.5:44321",
+			inHost:         "internal-host",
 			inHeaders: map[string]string{
 				HeaderNetBirdPeerIP: "100.64.0.99", // must NEVER be trusted from client
 				"X-Forwarded-For":   "203.0.113.10, 198.51.100.2",
@@ -578,10 +578,10 @@ func TestForwardingHeadersAndTrustedProxyCIDRs(t *testing.T) {
 			wantNoForwarded: true,
 		},
 		{
-			name:            "trusted IPv6 proxy preserves upstream forwarding headers",
-			trustedCIDRs:    []netip.Prefix{netip.MustParsePrefix("fd7a:115c:a1e0::/48")},
-			peerRemoteAddr:  "[fd7a:115c:a1e0::1]:50000",
-			inHost:          "browsed.example.com",
+			name:           "trusted IPv6 proxy preserves upstream forwarding headers",
+			trustedCIDRs:   []netip.Prefix{netip.MustParsePrefix("fd7a:115c:a1e0::/48")},
+			peerRemoteAddr: "[fd7a:115c:a1e0::1]:50000",
+			inHost:         "browsed.example.com",
 			inHeaders: map[string]string{
 				"X-Forwarded-For":   "2001:db8::42",
 				"X-Forwarded-Proto": "https",
@@ -593,10 +593,10 @@ func TestForwardingHeadersAndTrustedProxyCIDRs(t *testing.T) {
 			wantNoForwarded: true,
 		},
 		{
-			name:            "trusted IPv6 proxy with zone ID and uppercase/comma X-Forwarded-Proto normalizes cleanly",
-			trustedCIDRs:    []netip.Prefix{netip.MustParsePrefix("fe80::/10")},
-			peerRemoteAddr:  "[fe80::1%eth0]:50000",
-			inHost:          "internal.local",
+			name:           "trusted IPv6 proxy with zone ID and uppercase/comma X-Forwarded-Proto normalizes cleanly",
+			trustedCIDRs:   []netip.Prefix{netip.MustParsePrefix("fe80::/10")},
+			peerRemoteAddr: "[fe80::1%eth0]:50000",
+			inHost:         "internal.local",
 			inHeaders: map[string]string{
 				"X-Forwarded-For":   "203.0.113.5",
 				"X-Forwarded-Proto": "HTTPS, http",
@@ -604,6 +604,38 @@ func TestForwardingHeadersAndTrustedProxyCIDRs(t *testing.T) {
 			},
 			wantPeerIP:      "fe80::1",
 			wantXFF:         "203.0.113.5, fe80::1",
+			wantXFP:         "https",
+			wantXFH:         "browsed.example.com",
+			wantNoForwarded: true,
+		},
+		{
+			name:           "trusted proxy filters malformed X-Forwarded-For tokens and normalizes valid IPs",
+			trustedCIDRs:   []netip.Prefix{netip.MustParsePrefix("100.64.0.0/24")},
+			peerRemoteAddr: "100.64.0.5:44321",
+			inHost:         "browsed.example.com",
+			inHeaders: map[string]string{
+				HeaderNetBirdPeerIP: "198.51.100.99",
+				"X-Forwarded-For":   "garbage, ::ffff:203.0.113.10, 1.2.3.4:8080, fe80::2%eth0, 999.999.999.999, 198.51.100.2, unknown",
+				"X-Forwarded-Proto": "https",
+				"X-Forwarded-Host":  "browsed.example.com",
+			},
+			wantPeerIP:      "100.64.0.5",
+			wantXFF:         "203.0.113.10, fe80::2, 198.51.100.2, 100.64.0.5",
+			wantXFP:         "https",
+			wantXFH:         "browsed.example.com",
+			wantNoForwarded: true,
+		},
+		{
+			name:           "trusted proxy with only malformed X-Forwarded-For falls back to peer IP only",
+			trustedCIDRs:   []netip.Prefix{netip.MustParsePrefix("100.64.0.0/24")},
+			peerRemoteAddr: "100.64.0.5:44321",
+			inHost:         "browsed.example.com",
+			inHeaders: map[string]string{
+				"X-Forwarded-For":   "not-an-ip, 203.0.113.9:443, [2001:db8::1], evil;header=1",
+				"X-Forwarded-Proto": "https",
+			},
+			wantPeerIP:      "100.64.0.5",
+			wantXFF:         "100.64.0.5",
 			wantXFP:         "https",
 			wantXFH:         "browsed.example.com",
 			wantNoForwarded: true,

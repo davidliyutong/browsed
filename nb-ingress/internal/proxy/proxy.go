@@ -140,9 +140,15 @@ func applyForwardingHeaders(pr *httputil.ProxyRequest, trustedCIDRs []netip.Pref
 		var xffParts []string
 		for _, raw := range pr.In.Header.Values("X-Forwarded-For") {
 			for _, seg := range strings.Split(raw, ",") {
-				if trimmed := strings.TrimSpace(seg); trimmed != "" {
-					xffParts = append(xffParts, trimmed)
+				trimmed := strings.TrimSpace(seg)
+				if trimmed == "" {
+					continue
 				}
+				addr, err := netip.ParseAddr(trimmed)
+				if err != nil {
+					continue
+				}
+				xffParts = append(xffParts, addr.WithZone("").Unmap().String())
 			}
 		}
 		xffParts = append(xffParts, peerIP.String())

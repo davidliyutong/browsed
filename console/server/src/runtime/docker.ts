@@ -26,6 +26,14 @@ export const LABEL_BROWSER_NAME = "browsed.browser_name";
 export const LABEL_BROWSER_KIND = "browsed.browser_kind";
 export const LABEL_SPEC_HASH = "browsed.spec_hash";
 
+/** Fatal runtime configuration error (e.g. unreadable or invalid CHROMIUM_SECCOMP_PROFILE). */
+export class RuntimeConfigError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "RuntimeConfigError";
+  }
+}
+
 export type DockerRuntimeOptions = {
   dockerSocket?: string;
   socketsDir: string;
@@ -148,7 +156,7 @@ export class DockerRuntime implements BrowserRuntime {
     this.hostSocketsDir = this.explicitSocketsHostDir ? resolve(this.explicitSocketsHostDir) : this.socketsDir;
     this.hostTransfersDir = this.explicitTransfersHostDir ? resolve(this.explicitTransfersHostDir) : this.transfersDir;
     this.browserNetwork = opts.browserNetwork ?? process.env.DOCKER_BROWSER_NETWORK ?? "browsed-browser-egress";
-    this.seccompProfilePath = opts.seccompProfilePath || undefined;
+    this.seccompProfilePath = opts.seccompProfilePath?.trim() || undefined;
     this.selfContainerId = opts.selfContainerId ?? process.env.HOSTNAME ?? os.hostname();
     this.startTimeoutMs = opts.startTimeoutMs ?? 15_000;
     this.skipSocketWait = opts.skipSocketWait ?? false;
@@ -298,15 +306,39 @@ export class DockerRuntime implements BrowserRuntime {
   }
 
   async init(): Promise<void> {
+    // Optional Chromium seccomp profile (fail closed before creating dirs or touching Docker)
+    if (this.seccompProfilePath) {
+      let raw: string;
+      try {
+        raw = readFileSync(this.seccompProfilePath, "utf8");
+      } catch (err) {
+        throw new RuntimeConfigError(
+          `failed to read CHROMIUM_SECCOMP_PROFILE at ${JSON.stringify(this.seccompProfilePath)}: ${(err as Error).message}. ` +
+            "CHROMIUM_SECCOMP_PROFILE is read inside the console container; mount the seccomp JSON file into the console container and set CHROMIUM_SECCOMP_PROFILE to the container path.",
+          { cause: err },
+        );
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch (err) {
+        throw new RuntimeConfigError(
+          `failed to parse CHROMIUM_SECCOMP_PROFILE at ${JSON.stringify(this.seccompProfilePath)} as valid JSON: ${(err as Error).message}. ` +
+            "CHROMIUM_SECCOMP_PROFILE is read inside the console container; mount a valid seccomp JSON file into the console container and set CHROMIUM_SECCOMP_PROFILE to the container path.",
+          { cause: err },
+        );
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new RuntimeConfigError(
+          `invalid CHROMIUM_SECCOMP_PROFILE at ${JSON.stringify(this.seccompProfilePath)}: seccomp profile must be a JSON object. ` +
+            "CHROMIUM_SECCOMP_PROFILE is read inside the console container; mount a valid seccomp JSON file into the console container and set CHROMIUM_SECCOMP_PROFILE to the container path.",
+        );
+      }
+      this.seccompProfileJson = JSON.stringify(parsed);
+    }
+
     mkdirSync(this.socketsDir, { recursive: true });
     mkdirSync(this.transfersDir, { recursive: true });
-
-    // Optional Chromium seccomp profile
-    if (this.seccompProfilePath) {
-      const raw = readFileSync(this.seccompProfilePath, "utf8");
-      JSON.parse(raw); // Validate JSON at startup
-      this.seccompProfileJson = raw;
-    }
 
     // 1. Self-inspect mounts to resolve host backing paths for SOCKETS_DIR & TRANSFERS_DIR
     if (!this.explicitSocketsHostDir || !this.explicitTransfersHostDir) {

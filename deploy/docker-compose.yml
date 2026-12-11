@@ -67,6 +67,9 @@ services:
       - browsed-browser-socks:/run/browsers
       - browsed-transfers:/var/lib/browsed/transfers
       - /var/run/docker.sock:/var/run/docker.sock
+      # Optional: bind-mount a custom Chromium seccomp profile into `console`
+      # when CHROMIUM_SECCOMP_PROFILE=/etc/browsed/seccomp-chrome.json is set:
+      # - ./seccomp-chrome.json:/etc/browsed/seccomp-chrome.json:ro
     networks:
       - console-egress
     healthcheck:

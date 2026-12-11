@@ -4,18 +4,20 @@
 
 SHELL := /bin/bash
 
-REGISTRY        ?= ghcr.io
-AUTHOR          ?= davidliyutong
-NAME_PREFIX     ?= browsed
-VERSION         ?= latest
-TARGET          ?= all
-GROUP           ?= all
-BUILDX_BUILDER  ?= browsed-builder
-BUILDX_DRIVER   ?= docker-container
-HOST_ARCH       := $(shell uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')
-DOCKER_GID      ?= $(shell stat -c '%g' /var/run/docker.sock 2>/dev/null || stat -f '%g' /var/run/docker.sock 2>/dev/null || echo 999)
-LOCAL_TEST_PORT ?= 18080
-PYTEST_ARGS     ?=
+REGISTRY                   ?= ghcr.io
+AUTHOR                     ?= davidliyutong
+NAME_PREFIX                ?= browsed
+VERSION                    ?= latest
+TARGET                     ?= all
+GROUP                      ?= all
+BUILDX_BUILDER             ?= browsed-builder
+BUILDX_DRIVER              ?= docker-container
+HOST_ARCH                  := $(shell uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')
+DOCKER_GID                 ?= $(shell stat -c '%g' /var/run/docker.sock 2>/dev/null || stat -f '%g' /var/run/docker.sock 2>/dev/null || echo 999)
+LOCAL_TEST_PORT            ?= 18080
+LOCAL_TEST_PROJECT         ?= browsed-local-test
+LOCAL_TEST_BROWSER_NETWORK ?= browsed-local-test-browser-egress
+PYTEST_ARGS                ?=
 
 export REGISTRY AUTHOR NAME_PREFIX VERSION DOCKER_GID
 
@@ -120,15 +122,19 @@ down: ## Stop production stack
 up-local-test: ## Start local E2E test stack (console strictly UDS-only + loopback test bridge)
 	LOCAL_TEST_PORT=$(LOCAL_TEST_PORT) \
 	PUBLIC_URL=$${PUBLIC_URL:-http://127.0.0.1:$(LOCAL_TEST_PORT)} \
+	DOCKER_BROWSER_NETWORK=$(LOCAL_TEST_BROWSER_NETWORK) \
 	docker compose \
 		--env-file /dev/null \
+		-p $(LOCAL_TEST_PROJECT) \
 		-f deploy/docker-compose.yml \
 		-f deploy/docker-compose.local-test.yml \
 		up -d
 
 down-local-test: ## Tear down local E2E test stack and its volumes
+	DOCKER_BROWSER_NETWORK=$(LOCAL_TEST_BROWSER_NETWORK) \
 	docker compose \
 		--env-file /dev/null \
+		-p $(LOCAL_TEST_PROJECT) \
 		-f deploy/docker-compose.yml \
 		-f deploy/docker-compose.local-test.yml \
 		down -v --remove-orphans

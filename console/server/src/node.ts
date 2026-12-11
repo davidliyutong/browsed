@@ -13,7 +13,7 @@ import type { Bindings } from "./env";
 import { randomString } from "./lib/ids";
 import { hasAdmin } from "./routes/meta";
 import { createUpgradeHandler } from "./routes/ws";
-import { DockerRuntime } from "./runtime/docker";
+import { DockerRuntime, RuntimeConfigError } from "./runtime/docker";
 import { defaultBrowserKinds } from "./runtime/kinds";
 import { MockRuntime } from "./runtime/mock";
 import type { BrowserRuntime } from "./runtime/types";
@@ -96,7 +96,19 @@ function serveStaticFile(rootDir: string, reqPath: string): Response | null {
   });
 }
 
+function parseBoolEnv(name: string, raw: string | undefined, defaultValue: boolean): boolean {
+  const v = raw?.trim().toLowerCase();
+  if (!v) return defaultValue;
+  if (v === "true" || v === "1") return true;
+  if (v === "false" || v === "0") return false;
+  throw new Error(`invalid ${name} value ${JSON.stringify(raw)} (expected true, false, 1, or 0)`);
+}
+
 async function main() {
+  const trustProxy = parseBoolEnv("TRUST_PROXY", process.env.TRUST_PROXY, Boolean(LISTEN_SOCKET));
+  const allowUnavailableRuntime =
+    !LISTEN_SOCKET && parseBoolEnv("ALLOW_UNAVAILABLE_RUNTIME", process.env.ALLOW_UNAVAILABLE_RUNTIME, false);
+
   const db = new NodeD1(process.env.DATABASE_PATH ?? join(DATA_DIR, "browsed.db"));
   await migrate(db);
 
@@ -122,11 +134,11 @@ async function main() {
     await runtime.init();
     await reconcileBrowsers(db, runtime);
   } catch (err) {
-    console.error(`[browsed] runtime init/reconcile warning: ${(err as Error).message}`);
-    if (LISTEN_SOCKET && process.env.RUNTIME_TYPE !== "mock") {
-      // In production Docker mode, log clearly but still allow health/admin access if Docker recovers,
-      // unless Docker socket is explicitly broken.
+    if (err instanceof RuntimeConfigError || !allowUnavailableRuntime) {
+      db.close();
+      throw err;
     }
+    console.error(`[browsed] runtime init/reconcile warning (ALLOW_UNAVAILABLE_RUNTIME=1): ${(err as Error).message}`);
   }
 
   const appSecret = loadOrCreateSecret("APP_SECRET", "app-secret", () => randomString(48)).value;
@@ -135,6 +147,7 @@ async function main() {
     DB: db,
     APP_SECRET: appSecret,
     PUBLIC_URL: process.env.PUBLIC_URL?.trim() || undefined,
+    TRUST_PROXY: trustProxy,
     DEFAULT_BROWSER_IMAGE: process.env.DEFAULT_BROWSER_IMAGE?.trim() || undefined,
     MAX_UPLOAD_BYTES:
       MAX_UPLOAD_BYTES !== undefined && Number.isFinite(MAX_UPLOAD_BYTES) && MAX_UPLOAD_BYTES > 0

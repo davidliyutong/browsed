@@ -2,6 +2,8 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterEach, describe, expect, it } from "vitest";
+import WebSocket from "ws";
+import { resolveClientIp } from "../src/auth";
 import { clearOidcCache } from "../src/lib/oidc";
 import { totpCode } from "../src/lib/totp";
 import { createTestHarness, extractCookies } from "./helpers";
@@ -418,7 +420,7 @@ describe("Auth, Bootstrap, TOTP MFA, OIDC, Admin & RBAC", () => {
   });
 
   it("handles concurrent /api/setup atomically, preserves password whitespace on login, and normalizes X-Forwarded-Proto", async () => {
-    const h = await createTestHarness();
+    const h = await createTestHarness({ trustProxy: true });
     cleanups.push(h.close);
 
     // Concurrent /api/setup with two distinct usernames -> exactly ONE succeeds (201), other gets 409 setup_done
@@ -460,5 +462,175 @@ describe("Auth, Bootstrap, TOTP MFA, OIDC, Admin & RBAC", () => {
       })
     ).json()) as { public_url: string };
     expect(infoRes.public_url).toBe("https://browsed.internal.test");
+  });
+
+  it("resolves client IP and publicOrigin strictly according to TRUST_PROXY on HTTP and WebSocket", async () => {
+    // Direct unit checks for resolveClientIp()
+    expect(
+      resolveClientIp({ xForwardedFor: "203.0.113.9, 100.64.0.2", xNetBirdPeerIp: "100.64.0.2" }, true),
+    ).toBe("203.0.113.9");
+    expect(
+      resolveClientIp({ xForwardedFor: "garbage, 2001:db8::42, 100.64.0.2", xNetBirdPeerIp: "100.64.0.2" }, true),
+    ).toBe("2001:db8::42");
+    expect(resolveClientIp({ xForwardedFor: "garbage, not-an-ip", xNetBirdPeerIp: " 100.64.0.2 " }, true)).toBe(
+      "100.64.0.2",
+    );
+    expect(resolveClientIp({ xForwardedFor: "1.2.3.4", xNetBirdPeerIp: null }, false)).toBeNull();
+    expect(resolveClientIp({ xForwardedFor: "1.2.3.4", xNetBirdPeerIp: "100.64.0.2" }, false)).toBe("100.64.0.2");
+
+    // 1. TRUST_PROXY = true (behind nb-ingress on UDS)
+    const trusted = await createTestHarness({ trustProxy: true });
+    cleanups.push(trusted.close);
+
+    const setupTrusted = await trusted.apiFetch("/api/setup", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-forwarded-for": "203.0.113.9, 100.64.0.2",
+        "x-netbird-peer-ip": "100.64.0.2",
+      },
+      body: JSON.stringify({ secret: "test-bootstrap-secret", username: "admin", password: "password123" }),
+    });
+    expect(setupTrusted.status).toBe(201);
+    const cookieA = extractCookies(setupTrusted);
+
+    // Direct peer (single IP in XFF matching X-NetBird-Peer-IP)
+    const loginDirect = await trusted.apiFetch("/api/auth/login", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-forwarded-for": "100.64.0.5",
+        "x-netbird-peer-ip": "100.64.0.5",
+      },
+      body: JSON.stringify({ username: "admin", password: "password123" }),
+    });
+    expect(loginDirect.status).toBe(200);
+
+    // Malformed X-Forwarded-For falls back to X-NetBird-Peer-IP
+    const loginMalformed = await trusted.apiFetch("/api/auth/login", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-forwarded-for": "garbage",
+        "x-netbird-peer-ip": "100.64.0.2",
+      },
+      body: JSON.stringify({ username: "admin", password: "password123" }),
+    });
+    expect(loginMalformed.status).toBe(200);
+
+    const trustedSessions = (await (
+      await trusted.apiFetch("/api/auth/sessions", { cookie: cookieA })
+    ).json()) as { sessions: Array<{ peer_ip: string | null; current: boolean }> };
+    const peerIps = trustedSessions.sessions.map((s) => s.peer_ip).sort();
+    expect(peerIps).toEqual(["100.64.0.2", "100.64.0.5", "203.0.113.9"]);
+    expect(trustedSessions.sessions.find((s) => s.current)?.peer_ip).toBe("203.0.113.9");
+
+    // WebSocket upgrade uses resolveClientIp() too and updates session peer_ip from XFF
+    const createdBrowser = (
+      (await (
+        await trusted.apiFetch("/api/browsers", {
+          method: "POST",
+          cookie: cookieA,
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: "ws-ip-test" }),
+        })
+      ).json()) as { browser: { id: string } }
+    ).browser;
+    await trusted.apiFetch(`/api/browsers/${createdBrowser.id}/start`, { method: "POST", cookie: cookieA });
+
+    const wsTrusted = new WebSocket(`${trusted.wsBaseUrl}/api/browsers/${createdBrowser.id}/ws/control`, {
+      headers: {
+        cookie: cookieA,
+        "x-forwarded-for": "198.51.100.44, 100.64.0.2",
+        "x-netbird-peer-ip": "100.64.0.2",
+      },
+    });
+    await new Promise<void>((resolve, reject) => {
+      wsTrusted.once("open", () => resolve());
+      wsTrusted.once("error", reject);
+    });
+    wsTrusted.close();
+    await new Promise<void>((resolve) => wsTrusted.once("close", () => resolve()));
+
+    const afterWsSessions = (await (
+      await trusted.apiFetch("/api/auth/sessions", { cookie: cookieA })
+    ).json()) as { sessions: Array<{ peer_ip: string | null; current: boolean }> };
+    expect(afterWsSessions.sessions.find((s) => s.current)?.peer_ip).toBe("198.51.100.44");
+
+    // publicOrigin honors X-Forwarded-Proto & X-Forwarded-Host when TRUST_PROXY=true and PUBLIC_URL unset
+    const trustedInfo = (await (
+      await trusted.apiFetch("/api/info", {
+        headers: { "x-forwarded-proto": "https", "x-forwarded-host": "proxy.example.com" },
+      })
+    ).json()) as { public_url: string };
+    expect(trustedInfo.public_url).toBe("https://proxy.example.com");
+
+    // 2. TRUST_PROXY = false (direct TCP dev mode)
+    const untrusted = await createTestHarness({ trustProxy: false });
+    cleanups.push(untrusted.close);
+
+    // Spoofed X-Forwarded-For without X-NetBird-Peer-IP -> peer_ip is null
+    const setupUntrusted = await untrusted.apiFetch("/api/setup", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-forwarded-for": "1.2.3.4",
+        "x-forwarded-proto": "https",
+        "x-forwarded-host": "evil.example.com",
+      },
+      body: JSON.stringify({ secret: "test-bootstrap-secret", username: "admin", password: "password123" }),
+    });
+    expect(setupUntrusted.status).toBe(201);
+    // Secure cookie must NOT be set via spoofed X-Forwarded-Proto when TRUST_PROXY=false
+    expect(setupUntrusted.headers.getSetCookie()[0]).not.toContain("Secure");
+    const untrustedCookie = extractCookies(setupUntrusted);
+
+    const untrustedSessions = (await (
+      await untrusted.apiFetch("/api/auth/sessions", {
+        cookie: untrustedCookie,
+        headers: { "x-forwarded-for": "5.6.7.8" },
+      })
+    ).json()) as { sessions: Array<{ peer_ip: string | null }> };
+    expect(untrustedSessions.sessions).toHaveLength(1);
+    expect(untrustedSessions.sessions[0]!.peer_ip).toBeNull();
+
+    // WebSocket upgrade with spoofed X-Forwarded-For must NOT set peer_ip when TRUST_PROXY=false
+    const uBrowser = (
+      (await (
+        await untrusted.apiFetch("/api/browsers", {
+          method: "POST",
+          cookie: untrustedCookie,
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: "ws-untrusted-test" }),
+        })
+      ).json()) as { browser: { id: string } }
+    ).browser;
+    await untrusted.apiFetch(`/api/browsers/${uBrowser.id}/start`, { method: "POST", cookie: untrustedCookie });
+
+    const wsUntrusted = new WebSocket(`${untrusted.wsBaseUrl}/api/browsers/${uBrowser.id}/ws/control`, {
+      headers: {
+        cookie: untrustedCookie,
+        "x-forwarded-for": "9.9.9.9",
+      },
+    });
+    await new Promise<void>((resolve, reject) => {
+      wsUntrusted.once("open", () => resolve());
+      wsUntrusted.once("error", reject);
+    });
+    wsUntrusted.close();
+    await new Promise<void>((resolve) => wsUntrusted.once("close", () => resolve()));
+
+    const afterUntrustedWs = (await (
+      await untrusted.apiFetch("/api/auth/sessions", { cookie: untrustedCookie })
+    ).json()) as { sessions: Array<{ peer_ip: string | null }> };
+    expect(afterUntrustedWs.sessions[0]!.peer_ip).toBeNull();
+
+    // publicOrigin ignores X-Forwarded-Proto & X-Forwarded-Host when TRUST_PROXY=false
+    const untrustedInfo = (await (
+      await untrusted.apiFetch("/api/info", {
+        headers: { "x-forwarded-proto": "https", "x-forwarded-host": "evil.example.com" },
+      })
+    ).json()) as { public_url: string };
+    expect(untrustedInfo.public_url).toBe(untrusted.baseUrl);
   });
 });

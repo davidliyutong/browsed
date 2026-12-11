@@ -1,8 +1,14 @@
 # Test-only Docker Compose override for local E2E testing without a live NetBird server.
 #
-# Usage:
+# Usage (always pass `-p browsed-local-test` and `--env-file /dev/null` so local
+# testing never shares volumes or networks with a production `deploy` stack):
 #   DOCKER_GID=$(stat -c '%g' /var/run/docker.sock) \
-#     docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.local-test.yml up -d
+#     docker compose --env-file /dev/null -p browsed-local-test \
+#       -f deploy/docker-compose.yml -f deploy/docker-compose.local-test.yml up -d
+#
+# Teardown (removes only the isolated browsed-local-test volumes and networks):
+#   docker compose --env-file /dev/null -p browsed-local-test \
+#     -f deploy/docker-compose.yml -f deploy/docker-compose.local-test.yml down -v --remove-orphans
 #
 # Security preservation during testing:
 #   - `console` remains strictly UDS-only (/run/console/http.sock, zero eth0 TCP/UDP listeners).
@@ -20,6 +26,7 @@ services:
       PUBLIC_URL: ${PUBLIC_URL:-http://127.0.0.1:${LOCAL_TEST_PORT:-18080}}
       BOOTSTRAP_SECRET: ${BOOTSTRAP_SECRET:-test-bootstrap-secret-12345678}
       APP_SECRET: ${APP_SECRET:-test-app-secret-0123456789abcdef0123456789abcdef}
+      DOCKER_BROWSER_NETWORK: ${DOCKER_BROWSER_NETWORK:-browsed-local-test-browser-egress}
 
   local-test-proxy:
     image: ${BROWSED_CONSOLE_IMAGE:-ghcr.io/davidliyutong/browsed-console:latest}
@@ -60,3 +67,7 @@ services:
     depends_on:
       console:
         condition: service_healthy
+
+networks:
+  browser-egress:
+    name: ${DOCKER_BROWSER_NETWORK:-browsed-local-test-browser-egress}

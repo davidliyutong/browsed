@@ -4,7 +4,7 @@
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
-import { resolveAuthSession, SESSION_COOKIE } from "../auth";
+import { resolveAuthSession, resolveClientIp, SESSION_COOKIE } from "../auth";
 import { defaultCollabPolicies } from "../collab/policy";
 import { ensureMigrated } from "../db/migrations";
 import type { Bindings } from "../env";
@@ -80,8 +80,15 @@ export function createUpgradeHandler(env: Bindings) {
         return rejectUpgrade(socket, 400, "bad_request", "invalid browser id encoding");
       }
       const cookies = parseCookies(req.headers.cookie);
+      const xffHeader = req.headers["x-forwarded-for"];
       const peerIpHeader = req.headers["x-netbird-peer-ip"];
-      const peerIp = typeof peerIpHeader === "string" ? peerIpHeader.trim() || null : null;
+      const peerIp = resolveClientIp(
+        {
+          xForwardedFor: Array.isArray(xffHeader) ? xffHeader.join(", ") : xffHeader,
+          xNetBirdPeerIp: Array.isArray(peerIpHeader) ? peerIpHeader[0] : peerIpHeader,
+        },
+        Boolean(env.TRUST_PROXY),
+      );
 
       const resolved = await resolveAuthSession(env.DB, cookies[SESSION_COOKIE], peerIp);
       if (!resolved) {

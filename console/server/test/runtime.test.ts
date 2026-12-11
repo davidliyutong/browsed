@@ -1,11 +1,16 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { build as esbuild } from "esbuild";
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { randomString } from "../src/lib/ids";
-import { DockerRuntime, LABEL_BROWSER_ID, LABEL_MANAGED } from "../src/runtime/docker";
+import { DockerRuntime, LABEL_BROWSER_ID, LABEL_MANAGED, RuntimeConfigError } from "../src/runtime/docker";
 import { DEFAULT_BROWSER_CONFIG } from "../src/services/settings";
+
+const SERVER_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 type MockContainer = {
   Id: string;
@@ -414,5 +419,258 @@ describe("DockerRuntime over Unix socket API", () => {
     expect(mock.volumes.has(started.volumeName)).toBe(false);
     expect(existsSync(join(mock.socketsDir, spec1.id))).toBe(false);
     expect(existsSync(join(mock.transfersDir, spec1.id))).toBe(false);
+  });
+
+  it("validates CHROMIUM_SECCOMP_PROFILE strictly and applies seccomp=<json> + CHROMIUM_SANDBOX=true", async () => {
+    const mock = startMockDocker({
+      selfId: "console-seccomp-1",
+      mounts: [],
+    });
+    await mock.start();
+    cleanups.push(mock.close);
+
+    // 1. Missing CHROMIUM_SECCOMP_PROFILE throws RuntimeConfigError mentioning container path
+    const rtMissing = new DockerRuntime({
+      dockerSocket: mock.dockerSock,
+      socketsDir: mock.socketsDir,
+      transfersDir: mock.transfersDir,
+      seccompProfilePath: join(mock.dir, "does-not-exist.json"),
+      selfContainerId: "console-seccomp-1",
+      skipSocketWait: true,
+    });
+    const missingErr = await rtMissing.init().catch((e: unknown) => e);
+    expect(missingErr).toBeInstanceOf(RuntimeConfigError);
+    expect((missingErr as Error).message).toMatch(/CHROMIUM_SECCOMP_PROFILE/);
+    expect((missingErr as Error).message).toMatch(/console container/i);
+    expect((missingErr as Error).message).toMatch(/container path/i);
+
+    // 2. Invalid JSON CHROMIUM_SECCOMP_PROFILE throws RuntimeConfigError
+    const badJsonPath = join(mock.dir, "bad-seccomp.json");
+    writeFileSync(badJsonPath, "{not-valid-json", "utf8");
+    const rtBadJson = new DockerRuntime({
+      dockerSocket: mock.dockerSock,
+      socketsDir: mock.socketsDir,
+      transfersDir: mock.transfersDir,
+      seccompProfilePath: badJsonPath,
+      selfContainerId: "console-seccomp-1",
+      skipSocketWait: true,
+    });
+    const badJsonErr = await rtBadJson.init().catch((e: unknown) => e);
+    expect(badJsonErr).toBeInstanceOf(RuntimeConfigError);
+    expect((badJsonErr as Error).message).toMatch(/valid JSON/i);
+
+    // 3. Non-object JSON CHROMIUM_SECCOMP_PROFILE throws RuntimeConfigError
+    const arrayJsonPath = join(mock.dir, "array-seccomp.json");
+    writeFileSync(arrayJsonPath, "[]", "utf8");
+    const rtArrayJson = new DockerRuntime({
+      dockerSocket: mock.dockerSock,
+      socketsDir: mock.socketsDir,
+      transfersDir: mock.transfersDir,
+      seccompProfilePath: arrayJsonPath,
+      selfContainerId: "console-seccomp-1",
+      skipSocketWait: true,
+    });
+    await expect(rtArrayJson.init()).rejects.toBeInstanceOf(RuntimeConfigError);
+
+    // 4. Valid JSON CHROMIUM_SECCOMP_PROFILE loads and sets seccomp=<json> + CHROMIUM_SANDBOX=true
+    const profileObj = { defaultAction: "SCMP_ACT_ERRNO", syscalls: [{ names: ["clone"], action: "SCMP_ACT_ALLOW" }] };
+    const validPath = join(mock.dir, "valid-seccomp.json");
+    writeFileSync(validPath, JSON.stringify(profileObj, null, 2), "utf8");
+
+    const rtValid = new DockerRuntime({
+      dockerSocket: mock.dockerSock,
+      socketsDir: mock.socketsDir,
+      transfersDir: mock.transfersDir,
+      seccompProfilePath: validPath,
+      selfContainerId: "console-seccomp-1",
+      skipSocketWait: true,
+    });
+    await rtValid.init();
+
+    const handle = await rtValid.create({
+      id: "seccomp123456789",
+      name: "sandboxed-chrome",
+      kind: "chromium",
+      image: "browsed-browser-chromium:dev",
+      config: DEFAULT_BROWSER_CONFIG,
+    });
+    const created = mock.containers.get(handle.runtimeRef)!;
+    expect(created.HostConfig.SecurityOpt).toEqual([
+      "no-new-privileges:true",
+      `seccomp=${JSON.stringify(profileObj)}`,
+    ]);
+    expect(created.Config.Env).toContain("CHROMIUM_SANDBOX=true");
+  });
+
+  it("fails closed on startup in bundled server.mjs when CHROMIUM_SECCOMP_PROFILE or Docker init fails, and defaults TRUST_PROXY in UDS mode", async () => {
+    const dir = join(tmpdir(), `browsed-node-test-${randomString(8)}`);
+    mkdirSync(dir, { recursive: true });
+    cleanups.push(async () => rmSync(dir, { recursive: true, force: true }));
+
+    const bundlePath = join(dir, "server.mjs");
+    await esbuild({
+      entryPoints: [resolve(SERVER_ROOT, "src/node.ts")],
+      outfile: bundlePath,
+      bundle: true,
+      platform: "node",
+      format: "esm",
+      target: "node24",
+      minify: false,
+      external: ["bufferutil", "utf-8-validate"],
+      banner: {
+        js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);",
+      },
+      logLevel: "silent",
+    });
+
+    const runExpectExit = (envOverrides: Record<string, string>) =>
+      new Promise<{ code: number | null; stderr: string }>((resolveResult, rejectResult) => {
+        const child = spawn(process.execPath, [bundlePath], {
+          env: {
+            PATH: process.env.PATH,
+            HOME: process.env.HOME,
+            ...envOverrides,
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stderr = "";
+        child.stderr.on("data", (d: Buffer) => {
+          stderr += d.toString("utf8");
+        });
+        const timer = setTimeout(() => {
+          child.kill("SIGKILL");
+          rejectResult(new Error(`server process did not exit promptly; stderr=${stderr}`));
+        }, 5_000);
+        child.once("exit", (code) => {
+          clearTimeout(timer);
+          resolveResult({ code, stderr });
+        });
+        child.once("error", (err) => {
+          clearTimeout(timer);
+          rejectResult(err);
+        });
+      });
+
+    // 1. Missing CHROMIUM_SECCOMP_PROFILE in UDS mode exits non-zero and NEVER creates LISTEN_SOCKET
+    const missingSeccompSock = join(dir, "missing-seccomp.sock");
+    const res1 = await runExpectExit({
+      DATA_DIR: join(dir, "data1"),
+      SOCKETS_DIR: join(dir, "socks1"),
+      TRANSFERS_DIR: join(dir, "xfers1"),
+      LISTEN_SOCKET: missingSeccompSock,
+      CHROMIUM_SECCOMP_PROFILE: "/nonexistent/seccomp.json",
+    });
+    expect(res1.code).not.toBe(0);
+    expect(res1.stderr).toMatch(/CHROMIUM_SECCOMP_PROFILE/);
+    expect(res1.stderr).toMatch(/console container/i);
+    expect(existsSync(missingSeccompSock)).toBe(false);
+
+    // 2. Unreachable DOCKER_SOCKET in UDS mode also exits non-zero and NEVER creates LISTEN_SOCKET
+    const missingDockerSock = join(dir, "missing-docker.sock");
+    const res2 = await runExpectExit({
+      DATA_DIR: join(dir, "data2"),
+      SOCKETS_DIR: join(dir, "socks2"),
+      TRANSFERS_DIR: join(dir, "xfers2"),
+      LISTEN_SOCKET: missingDockerSock,
+      DOCKER_SOCKET: join(dir, "nonexistent-docker.sock"),
+    });
+    expect(res2.code).not.toBe(0);
+    expect(existsSync(missingDockerSock)).toBe(false);
+
+    // 3. Missing CHROMIUM_SECCOMP_PROFILE in TCP mode is STILL fatal even with ALLOW_UNAVAILABLE_RUNTIME=1
+    const res3 = await runExpectExit({
+      DATA_DIR: join(dir, "data3"),
+      SOCKETS_DIR: join(dir, "socks3"),
+      TRANSFERS_DIR: join(dir, "xfers3"),
+      LISTEN_HOST: "127.0.0.1",
+      PORT: "0",
+      ALLOW_UNAVAILABLE_RUNTIME: "1",
+      CHROMIUM_SECCOMP_PROFILE: "/nonexistent/seccomp.json",
+    });
+    expect(res3.code).not.toBe(0);
+    expect(res3.stderr).toMatch(/CHROMIUM_SECCOMP_PROFILE/);
+
+    // 4. UDS mode defaults TRUST_PROXY=true and allows explicit TRUST_PROXY=false
+    const httpGetUds = (socketPath: string, path: string, headers: Record<string, string> = {}) =>
+      new Promise<{ status: number; body: string }>((resolveReq, rejectReq) => {
+        const req = http.get({ socketPath, path, headers }, (res) => {
+          const chunks: Buffer[] = [];
+          res.on("data", (c: Buffer) => chunks.push(c));
+          res.on("end", () => resolveReq({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
+          res.on("error", rejectReq);
+        });
+        req.on("error", rejectReq);
+      });
+
+    const startUdsServer = async (socketPath: string, extraEnv: Record<string, string>) => {
+      const child: ChildProcess = spawn(process.execPath, [bundlePath], {
+        env: {
+          PATH: process.env.PATH,
+          HOME: process.env.HOME,
+          DATA_DIR: join(dir, `data-${randomString(6)}`),
+          SOCKETS_DIR: join(dir, `socks-${randomString(6)}`),
+          TRANSFERS_DIR: join(dir, `xfers-${randomString(6)}`),
+          LISTEN_SOCKET: socketPath,
+          RUNTIME_TYPE: "mock",
+          ...extraEnv,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      const stop = async () => {
+        if (child.exitCode === null) {
+          child.kill("SIGTERM");
+          await new Promise<void>((r) => {
+            const t = setTimeout(() => {
+              child.kill("SIGKILL");
+              r();
+            }, 3_000);
+            child.once("exit", () => {
+              clearTimeout(t);
+              r();
+            });
+          });
+        }
+      };
+      cleanups.push(stop);
+
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline) {
+        if (child.exitCode !== null) {
+          throw new Error(`server exited unexpectedly with code ${child.exitCode}`);
+        }
+        if (existsSync(socketPath)) {
+          try {
+            const health = await httpGetUds(socketPath, "/api/health");
+            if (health.status === 200) return { stop };
+          } catch {
+            // keep polling until socket accepts
+          }
+        }
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      throw new Error("timed out waiting for UDS server health");
+    };
+
+    const udsDefaultSock = join(dir, "uds-default.sock");
+    const srvDefault = await startUdsServer(udsDefaultSock, {});
+    const infoDefault = await httpGetUds(udsDefaultSock, "/api/info", {
+      Host: "unix",
+      "X-Forwarded-Proto": "https",
+      "X-Forwarded-Host": "browsed.uds.example",
+    });
+    expect(infoDefault.status).toBe(200);
+    expect((JSON.parse(infoDefault.body) as { public_url: string }).public_url).toBe("https://browsed.uds.example");
+    await srvDefault.stop();
+
+    const udsDisabledSock = join(dir, "uds-disabled.sock");
+    const srvDisabled = await startUdsServer(udsDisabledSock, { TRUST_PROXY: "false" });
+    const infoDisabled = await httpGetUds(udsDisabledSock, "/api/info", {
+      Host: "unix",
+      "X-Forwarded-Proto": "https",
+      "X-Forwarded-Host": "browsed.uds.example",
+    });
+    expect(infoDisabled.status).toBe(200);
+    expect((JSON.parse(infoDisabled.body) as { public_url: string }).public_url).toBe("http://unix");
+    await srvDisabled.stop();
   });
 });

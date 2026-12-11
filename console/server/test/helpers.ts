@@ -29,6 +29,7 @@ export type TestHarness = {
 export async function createTestHarness(opts?: {
   bootstrapSecret?: string;
   publicUrl?: string;
+  trustProxy?: boolean;
   transportUriFor?: (browserId: string) => string;
   maxUploadBytes?: number;
 }): Promise<TestHarness> {
@@ -44,6 +45,7 @@ export async function createTestHarness(opts?: {
     APP_SECRET: "test-app-secret-0123456789abcdef0123456789abcdef",
     BOOTSTRAP_SECRET: opts?.bootstrapSecret ?? "test-bootstrap-secret",
     PUBLIC_URL: opts?.publicUrl,
+    TRUST_PROXY: opts?.trustProxy,
     MAX_UPLOAD_BYTES: opts?.maxUploadBytes,
     RUNTIME: runtime,
     TRANSPORTS: transports,

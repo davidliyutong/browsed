@@ -16,6 +16,8 @@ export type Bindings = {
   BOOTSTRAP_SECRET?: string;
   /** Canonical public origin (e.g. https://browsed.internal.example.com). */
   PUBLIC_URL?: string;
+  /** Trust X-Forwarded-* headers from upstream ingress proxy (defaults to true in UDS mode). */
+  TRUST_PROXY?: boolean;
   /** Default container image for new browser instances. */
   DEFAULT_BROWSER_IMAGE?: string;
   /** Max single file upload size in bytes (optional cap in addition to transfer quota). */

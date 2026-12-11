@@ -134,10 +134,11 @@ All deployment variables are documented in [deploy/.env.example](deploy/.env.exa
 | `NB_SETUP_KEY` / `NB_SETUP_KEY_FILE` | Non-ephemeral NetBird setup key for initial peer registration; identity persists in `browsed-netbird`. |
 | `NB_MANAGEMENT_URL` | Optional self-hosted NetBird management URL (leave empty for NetBird Cloud). |
 | `NB_HOSTNAME` | Peer hostname registered in NetBird (default: `browsed-console`). |
+| `TRUSTED_PROXY_CIDRS` | Optional comma-separated CIDRs of trusted upstream NetBird reverse proxies. When matched, `nb-ingress` validates and forwards `X-Forwarded-For` / `X-Forwarded-Proto` / `X-Forwarded-Host` and `console` records the leftmost forwarded client IP in `sessions.peer_ip` (falling back to `X-NetBird-Peer-IP` for direct peers; spoofed headers from untrusted peers are stripped by `nb-ingress`). |
 | `APP_SECRET` | Signs sessions and encrypts OIDC/VNC secrets at rest. Auto-generated in `/data` if unset; keep constant across upgrades. |
 | `BOOTSTRAP_SECRET` | One-off secret for `/setup`. Auto-generated and logged on first start when unset; stops working once an admin exists. |
 | `DEFAULT_BROWSER_IMAGE` | Default browser image used for new instances (default: `ghcr.io/davidliyutong/browsed-browser-chromium:latest`). |
-| `CHROMIUM_SECCOMP_PROFILE` | Optional seccomp JSON path mounted into `console` to run Chromium with its internal sandbox instead of `--no-sandbox`. |
+| `CHROMIUM_SECCOMP_PROFILE` | Optional path **inside the `console` container** (bind-mounted from the host, e.g. `/etc/browsed/seccomp-chrome.json`, not a raw host path) to a seccomp JSON profile so Chromium runs with its internal sandbox instead of `--no-sandbox`. `console` fails closed on startup if the profile is unreadable or invalid JSON. |
 | `MAX_UPLOAD_MB` | Optional per-file upload size limit in MiB (in addition to per-browser transfer quota). |
 
 Site branding, OIDC settings, and default browser resources (CPU, RAM, `/dev/shm`, viewport,

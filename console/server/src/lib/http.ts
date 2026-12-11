@@ -135,6 +135,9 @@ export const likeArg = (q: string) => `%${q.replace(/[\\%_]/g, (m) => `\\${m}`)}
 export function publicOrigin(c: Ctx): string {
   if (c.env.PUBLIC_URL) return c.env.PUBLIC_URL.replace(/\/+$/, "");
   const u = new URL(c.req.url);
+  if (!c.env.TRUST_PROXY) {
+    return `${u.protocol.slice(0, -1).toLowerCase()}://${u.host}`;
+  }
   const rawProto = c.req.header("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
   const proto = rawProto === "http" || rawProto === "https" ? rawProto : u.protocol.slice(0, -1).toLowerCase();
   const host = c.req.header("x-forwarded-host")?.split(",")[0]?.trim() || u.host;

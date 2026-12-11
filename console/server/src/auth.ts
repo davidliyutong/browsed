@@ -1,6 +1,7 @@
-// Session cookie authentication, X-NetBird-Peer-IP capture, and RBAC guards.
+// Session cookie authentication, client IP capture, and RBAC guards.
 import type { MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+import { isIP } from "node:net";
 import { now, one, run, type DB } from "./db";
 import type { AppEnv, Ctx, SessionInfo, UserRow } from "./env";
 import { sha256Hex } from "./lib/crypto";
@@ -14,9 +15,37 @@ export const SESSION_TTL_MS = 30 * DAY_MS;
 
 export const isSecure = (c: Ctx) => publicOrigin(c).toLowerCase().startsWith("https:");
 
+/**
+ * Resolves the client IP from reverse-proxy forwarding headers.
+ * - When `trustProxy` is true: picks the leftmost valid IP from `X-Forwarded-For`
+ *   (validated with `node:net` `isIP()`), falling back to trimmed `X-NetBird-Peer-IP`.
+ * - When `trustProxy` is false: ignores `X-Forwarded-For` and returns trimmed
+ *   `X-NetBird-Peer-IP` only if present.
+ */
+export function resolveClientIp(
+  headers: { xForwardedFor?: string | null; xNetBirdPeerIp?: string | null },
+  trustProxy: boolean,
+): string | null {
+  if (trustProxy && headers.xForwardedFor) {
+    for (const part of headers.xForwardedFor.split(",")) {
+      const candidate = part.trim();
+      if (candidate && isIP(candidate) !== 0) {
+        return candidate.slice(0, 64);
+      }
+    }
+  }
+  const rawPeer = headers.xNetBirdPeerIp?.trim();
+  return rawPeer ? rawPeer.slice(0, 64) : null;
+}
+
 export function peerIpOf(c: Ctx): string | null {
-  const raw = c.req.header("x-netbird-peer-ip")?.trim();
-  return raw ? raw.slice(0, 64) : null;
+  return resolveClientIp(
+    {
+      xForwardedFor: c.req.header("x-forwarded-for"),
+      xNetBirdPeerIp: c.req.header("x-netbird-peer-ip"),
+    },
+    Boolean(c.env.TRUST_PROXY),
+  );
 }
 
 /** Short human description of client from User-Agent, e.g. "Chrome on macOS". */
