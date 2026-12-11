@@ -1,0 +1,34 @@
+{
+  "name": "browsed-server",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Control plane, OIDC/RBAC auth, container runtime orchestration, and WS-RFB stream proxy for browsed",
+  "license": "MIT",
+  "homepage": "https://github.com/davidliyutong/browsed#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/davidliyutong/browsed.git",
+    "directory": "console/server"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch --clear-screen=false src/node.ts",
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.19.11",
+    "hono": "^4.12.12",
+    "jose": "^6.2.15",
+    "ws": "^8.19.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/ws": "^8.18.1",
+    "esbuild": "^0.28.0",
+    "tsx": "^4.21.0",
+    "typescript": "~5.9.3",
+    "vitest": "^4.1.0"
+  }
+}

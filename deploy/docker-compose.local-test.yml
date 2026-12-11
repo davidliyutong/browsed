@@ -1,0 +1,62 @@
+# Test-only Docker Compose override for local E2E testing without a live NetBird server.
+#
+# Usage:
+#   DOCKER_GID=$(stat -c '%g' /var/run/docker.sock) \
+#     docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.local-test.yml up -d
+#
+# Security preservation during testing:
+#   - `console` remains strictly UDS-only (/run/console/http.sock, zero eth0 TCP/UDP listeners).
+#   - `nb-ingress` is moved to an opt-in profile ("netbird") so no NetBird server is required.
+#   - `local-test-proxy` is a minimal loopback-only TCP-to-UDS stream forwarder bound strictly
+#     to 127.0.0.1:${LOCAL_TEST_PORT:-18080} for Playwright and API test access.
+
+services:
+  nb-ingress:
+    profiles:
+      - netbird
+
+  console:
+    environment:
+      PUBLIC_URL: ${PUBLIC_URL:-http://127.0.0.1:${LOCAL_TEST_PORT:-18080}}
+      BOOTSTRAP_SECRET: ${BOOTSTRAP_SECRET:-test-bootstrap-secret-12345678}
+      APP_SECRET: ${APP_SECRET:-test-app-secret-0123456789abcdef0123456789abcdef}
+
+  local-test-proxy:
+    image: ${BROWSED_CONSOLE_IMAGE:-ghcr.io/davidliyutong/browsed-console:latest}
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:${LOCAL_TEST_PORT:-18080}:8080"
+    environment:
+      UPSTREAM_SOCKET: /run/console/http.sock
+      PROXY_PORT: "8080"
+    entrypoint:
+      - node
+      - -e
+      - >-
+        const net = require('node:net');
+        const sock = process.env.UPSTREAM_SOCKET || '/run/console/http.sock';
+        const port = Number(process.env.PROXY_PORT || 8080);
+        const srv = net.createServer((client) => {
+          const upstream = net.connect(sock);
+          client.pipe(upstream);
+          upstream.pipe(client);
+          const teardown = () => { client.destroy(); upstream.destroy(); };
+          client.on('error', teardown);
+          upstream.on('error', teardown);
+        });
+        srv.listen(port, '0.0.0.0', () => {
+          console.log('local-test-proxy listening on :' + port + ' -> ' + sock);
+        });
+        process.on('SIGTERM', () => srv.close(() => process.exit(0)));
+        process.on('SIGINT', () => srv.close(() => process.exit(0)));
+    volumes:
+      - browsed-console-sock:/run/console
+    networks:
+      - ingress-egress
+    depends_on:
+      console:
+        condition: service_healthy

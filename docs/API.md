@@ -1,7 +1,7 @@
 # browsed HTTP & WebSocket API (v1)
 
 This document is the **single source of truth** between the console server (`console/server/`),
-the web UI (`console/web/`), and automated tests (`tests/`). Change it together with the code.
+the web UI (`console/web/`), and automated tests (`tests/`) in [`github.com/davidliyutong/browsed`](https://github.com/davidliyutong/browsed). Change it together with the code.
 
 ---
 
@@ -95,7 +95,7 @@ type Browser = {
   name: string;
   description: string;
   kind: BrowserKind;
-  image: string;
+  image: string;             // e.g. "ghcr.io/davidliyutong/browsed-browser-chromium:latest"
   status: BrowserStatus;
   role: BrowserRole;         // caller's effective role on this browser (admins get "operator")
   can_manage: boolean;       // true for admins

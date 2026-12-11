@@ -118,7 +118,7 @@ A small static Go binary (`CGO_ENABLED=0`) built on `github.com/netbirdio/netbir
 
 ### 3.2 `console/server` (Control Plane & Stream Proxy)
 
-Modeled on `blift/server`: **TypeScript, Hono, `node:sqlite`, `jose`**, running on Node.js 22+ with zero external database dependencies.
+Modeled on `blift/server`: **TypeScript, Hono, `node:sqlite`, `jose`**, running on Node.js 24 with zero external database dependencies.
 
 Responsibilities:
 1. **Authentication & Users** (aligned with `blift`):
@@ -329,9 +329,17 @@ Uses `blift`'s append-only migration runner on `node:sqlite` (WAL mode, no ORM, 
 ### 8.1 Monorepo Structure
 
 ```text
-browser-vnc-container/
+browsed/
+├── .github/
+│   ├── workflows/
+│   │   ├── ci.yml             # PR & push CI (static lint, Go/Node unit tests, full E2E)
+│   │   └── publish.yml        # Native amd64+arm64 GHCR publish, E2E gate, GitHub Release
+│   └── pull_request_template.md
+├── .hadolint.yaml             # Dockerfile linting policy
+├── LICENSE                    # MIT License
+├── renovate.json              # Renovate config (bake pins, Actions, Go, pnpm, uv)
 ├── docker-bake.hcl            # Centralized multi-arch targets & Renovate version pins
-├── Makefile                   # install, dev, test, bake, smoke
+├── Makefile                   # install, dev, test, bake, compose-config, test-e2e
 ├── nb-ingress/                # Go userspace NetBird ingress (client/embed)
 │   ├── cmd/nb-ingress/
 │   ├── internal/
@@ -346,23 +354,26 @@ browser-vnc-container/
 │   └── browser-chromium/      # Chromium + Managed Policies + lock cleanup
 ├── deploy/
 │   ├── docker-compose.yml     # Zero host ports: nb-ingress + console + isolated networks
+│   ├── docker-compose.local-test.yml
 │   └── .env.example
 ├── docs/
 │   ├── ARCHITECTURE.md        # This document
 │   └── API.md                 # Single-source-of-truth HTTP & WebSocket contract
 └── tests/
-    ├── unit/                  # RFB parser/gate, authz, OIDC, symlink defense
-    └── e2e/                   # Compose smoke + hardening assertions (Playwright + pytest/vitest)
+    ├── pyproject.toml         # uv-managed pytest + Playwright hardening & E2E suite
+    ├── conftest.py
+    └── test_00_*.py .. test_06_*.py
 ```
 
 ### 8.2 Build & Release Conventions
 
-- **Centralized `docker-bake.hcl`** (from `idekube-container`): all upstream versions pinned in one place with Renovate annotations; native `linux/amd64` + `linux/arm64` builds without QEMU; staging candidate build → test → promote by digest.
-- **Image targets**:
-  - `browsed-ingress` (`nb-ingress`)
-  - `browsed-console` (`console`)
-  - `browsed-browser-base` (`images/browser-base`)
-  - `browsed-browser-chromium` (`images/browser-chromium`)
+- **Canonical repository**: `https://github.com/davidliyutong/browsed`
+- **Centralized `docker-bake.hcl`** (from `idekube-container`): all upstream versions pinned in one place with Renovate annotations; native `linux/amd64` (`ubuntu-24.04`) + `linux/arm64` (`ubuntu-24.04-arm`) builds without QEMU; per-arch push by digest → `docker buildx imagetools create` multi-arch merge → `linux/amd64` E2E gate → tag promotion (`edge`, semver, `latest`) and GitHub Release.
+- **GHCR image targets**:
+  - `ghcr.io/davidliyutong/browsed-ingress` (`nb-ingress`)
+  - `ghcr.io/davidliyutong/browsed-console` (`console`)
+  - `ghcr.io/davidliyutong/browsed-browser-base` (`images/browser-base`)
+  - `ghcr.io/davidliyutong/browsed-browser-chromium` (`images/browser-chromium`)
 
 ### 8.3 Verification & Hardening Suite
 

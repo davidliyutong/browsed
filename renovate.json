@@ -1,0 +1,143 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    ":dependencyDashboard"
+  ],
+  "description": "Manages upstream toolchain/base pins in docker-bake.hcl, GitHub Actions, Dockerfiles, Go modules (nb-ingress), pnpm packages (console/server & console/web), and Python E2E dependencies (tests).",
+  "timezone": "Asia/Shanghai",
+  "labels": [
+    "dependencies"
+  ],
+  "prConcurrentLimit": 6,
+  "postUpdateOptions": [
+    "gomodTidy"
+  ],
+  "enabledManagers": [
+    "github-actions",
+    "dockerfile",
+    "gomod",
+    "npm",
+    "pep621",
+    "custom.regex"
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Centralized upstream version variables in docker-bake.hcl",
+      "managerFilePatterns": [
+        "/^docker-bake\\.hcl$/"
+      ],
+      "matchStrings": [
+        "#\\s*renovate:\\s*datasource=(?<datasource>\\S+)\\s+depName=(?<depName>\\S+)(?:\\s+versioning=(?<versioning>\\S+))?(?:\\s+extractVersion=(?<extractVersion>\\S+))?(?:\\s+registryUrl=(?<registryUrl>\\S+))?\\s*\\nvariable\\s+\"[A-Z0-9_]+\"\\s*\\{\\s*default\\s*=\\s*\"(?<currentValue>[^\"]+)\"\\s*\\}"
+      ]
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Group GitHub Actions updates into one weekly PR",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "groupName": "GitHub Actions",
+      "schedule": [
+        "before 9am on monday"
+      ]
+    },
+    {
+      "description": "Pin hosted runner OS releases intentionally (Playwright targets specific Ubuntu LTS releases)",
+      "matchDatasources": [
+        "github-runners"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Named buildx bake contexts (base-image) are not registry images",
+      "matchManagers": [
+        "dockerfile"
+      ],
+      "matchDepNames": [
+        "base-image"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Debian base OS codename upgrades (e.g. bookworm-slim -> trixie-slim) are deliberate migrations",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchDepNames": [
+        "debian"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Group build-stage toolchains (golang, node, pnpm) into one weekly PR",
+      "matchFileNames": [
+        "docker-bake.hcl",
+        "**/Dockerfile"
+      ],
+      "matchDepNames": [
+        "golang",
+        "node",
+        "pnpm"
+      ],
+      "groupName": "build-stage toolchains",
+      "schedule": [
+        "before 9am on monday"
+      ]
+    },
+    {
+      "description": "Group nb-ingress Go module updates",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchFileNames": [
+        "nb-ingress/go.mod"
+      ],
+      "groupName": "nb-ingress Go dependencies",
+      "schedule": [
+        "before 9am on monday"
+      ]
+    },
+    {
+      "description": "Group console/server pnpm dependencies",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchFileNames": [
+        "console/server/package.json"
+      ],
+      "groupName": "console/server dependencies",
+      "schedule": [
+        "before 9am on monday"
+      ]
+    },
+    {
+      "description": "Group console/web pnpm dependencies",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchFileNames": [
+        "console/web/package.json"
+      ],
+      "groupName": "console/web dependencies",
+      "schedule": [
+        "before 9am on monday"
+      ]
+    },
+    {
+      "description": "Group Python E2E test dependencies",
+      "matchManagers": [
+        "pep621"
+      ],
+      "matchFileNames": [
+        "tests/pyproject.toml"
+      ],
+      "groupName": "tests Python dependencies",
+      "schedule": [
+        "before 9am on monday"
+      ]
+    }
+  ]
+}

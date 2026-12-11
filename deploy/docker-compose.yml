@@ -1,0 +1,105 @@
+# browsed production deployment (single Docker host, zero published host ports).
+# Repository: https://github.com/davidliyutong/browsed
+#
+# All inbound traffic enters exclusively over the NetBird userspace overlay via
+# nb-ingress -> Unix domain socket (/run/console/http.sock) -> console.
+#
+# Quick start:
+#   cp deploy/.env.example deploy/.env
+#   # Edit deploy/.env with PUBLIC_URL, NB_SETUP_KEY (or NB_SETUP_KEY_FILE), DOCKER_GID
+#   docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d
+
+services:
+  nb-ingress:
+    image: ${BROWSED_INGRESS_IMAGE:-ghcr.io/davidliyutong/browsed-ingress:latest}
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      NB_SETUP_KEY: ${NB_SETUP_KEY:-}
+      NB_SETUP_KEY_FILE: ${NB_SETUP_KEY_FILE:-}
+      NB_MANAGEMENT_URL: ${NB_MANAGEMENT_URL:-}
+      NB_HOSTNAME: ${NB_HOSTNAME:-browsed-console}
+      NB_STATE_DIR: /var/lib/netbird
+      INGRESS_LISTEN_ADDR: ${INGRESS_LISTEN_ADDR:-:80}
+      UPSTREAM_URL: unix:///run/console/http.sock
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-}
+      NB_LOG_LEVEL: ${NB_LOG_LEVEL:-info}
+    volumes:
+      - browsed-netbird:/var/lib/netbird
+      - browsed-console-sock:/run/console
+    networks:
+      - ingress-egress
+    depends_on:
+      console:
+        condition: service_healthy
+
+  console:
+    image: ${BROWSED_CONSOLE_IMAGE:-ghcr.io/davidliyutong/browsed-console:latest}
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    group_add:
+      - "${DOCKER_GID:-999}"
+    environment:
+      PUBLIC_URL: ${PUBLIC_URL:-https://browsed.example.com}
+      APP_SECRET: ${APP_SECRET:-}
+      BOOTSTRAP_SECRET: ${BOOTSTRAP_SECRET:-}
+      STATIC_DIR: /app/static
+      DATA_DIR: /data
+      LISTEN_SOCKET: /run/console/http.sock
+      SOCKETS_DIR: /run/browsers
+      TRANSFERS_DIR: /var/lib/browsed/transfers
+      DOCKER_SOCKET: /var/run/docker.sock
+      DOCKER_BROWSER_NETWORK: ${DOCKER_BROWSER_NETWORK:-browsed-browser-egress}
+      DEFAULT_BROWSER_IMAGE: ${DEFAULT_BROWSER_IMAGE:-ghcr.io/davidliyutong/browsed-browser-chromium:latest}
+      DOCKER_SOCKETS_HOST_DIR: ${DOCKER_SOCKETS_HOST_DIR:-}
+      DOCKER_TRANSFERS_HOST_DIR: ${DOCKER_TRANSFERS_HOST_DIR:-}
+      CHROMIUM_SECCOMP_PROFILE: ${CHROMIUM_SECCOMP_PROFILE:-}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-}
+    volumes:
+      - browsed-console:/data
+      - browsed-console-sock:/run/console
+      - browsed-browser-socks:/run/browsers
+      - browsed-transfers:/var/lib/browsed/transfers
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - console-egress
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "const http=require('node:http');const req=http.get({socketPath:process.env.LISTEN_SOCKET||'/run/console/http.sock',path:'/api/health'},res=>process.exit(res.statusCode===200?0:1));req.on('error',()=>process.exit(1));req.setTimeout(3000,()=>{req.destroy();process.exit(1);});",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+volumes:
+  browsed-netbird:
+  browsed-console:
+  browsed-console-sock:
+  browsed-browser-socks:
+  browsed-transfers:
+
+networks:
+  ingress-egress:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_icc: "false"
+  console-egress:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_icc: "false"
+  browser-egress:
+    name: ${DOCKER_BROWSER_NETWORK:-browsed-browser-egress}
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_icc: "false"

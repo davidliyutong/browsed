@@ -1,0 +1,44 @@
+# Dependencies & build artifacts
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+/bin/
+coverage/
+*.tsbuildinfo
+
+# Local runtime state & databases
+/data/
+*.db
+*.db-*
+*.sock
+
+# Secrets & local environment files (never commit deploy/.env or any real .env)
+.env
+deploy/.env
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+.secrets/
+**/.secrets/
+*.pem
+*.key
+
+# Python / Playwright / E2E artifacts
+.venv/
+tests/.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.cache/
+test-results/
+playwright-report/
+
+# OS & editor files
+.DS_Store
+*.log
+
+TODO.md
+PLAN.md
+FIXME.md

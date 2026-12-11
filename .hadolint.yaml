@@ -1,0 +1,10 @@
+# Hadolint configuration for browsed Dockerfiles (run in .github/workflows/ci.yml).
+failure-threshold: warning
+
+ignored:
+  # `FROM ${BASE_IMAGE}` is required for docker buildx bake named contexts
+  # (e.g. `base-image = "target:browser-base"`) and parameterized Debian base pins.
+  - DL3006
+  # Pinning exact Debian apt package revisions breaks rebuilds whenever Debian
+  # Bookworm publishes security updates and removes older revisions from mirrors.
+  - DL3008

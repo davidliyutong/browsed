@@ -1,0 +1,22 @@
+[project]
+name = "browsed-tests"
+version = "0.1.0"
+description = "End-to-end and security hardening test suite for browsed"
+requires-python = ">=3.11"
+dependencies = [
+    "pillow>=10.0",
+    "playwright>=1.58.0,<1.59.0",
+    "pytest>=8.0",
+    "pyyaml>=6.0",
+    "requests>=2.32",
+    "websockets>=14.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["."]
+python_files = ["test_*.py"]
+addopts = "-ra --strict-markers"
+markers = [
+    "static: static manifest and build configuration checks (no live stack required)",
+    "e2e: full-stack Docker + Playwright + RFB end-to-end and security tests",
+]

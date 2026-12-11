@@ -1,0 +1,5 @@
+# Exclude local build artifacts and test caches from Docker context
+nb-ingress
+*.test
+*.out
+.DS_Store
